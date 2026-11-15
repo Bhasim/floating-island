@@ -13,6 +13,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib, Pango
 from .notifications import Notifications
 from .layout import panel_metrics
 from .motion import MorphFrame, Spring
+from .hotkey import Hotkey
 from .weather import Weather
 from .config import Config
 from .services import Windows, Keyboard, Audio, Network, Bluez, Battery, background
@@ -48,6 +49,7 @@ class Island(Gtk.Application):
         if '--settings' in args: self.settings()
         elif '--expand' in args: self.expand(True)
         elif '--collapse' in args: self.expand(False)
+        elif '--toggle' in args: self.toggle_visibility()
         return 0
 
     def activate_app(self,*_):
@@ -56,7 +58,7 @@ class Island(Gtk.Application):
         self.network=Network(); self.bluez=Bluez(); self.battery=Battery()
         self.notifications=Notifications(enabled=False); self.revealed_notifications=set()
         self.weather=Weather(self.config); self.clock_timer=0; self.weather_timer=0; self.location_dialog=None
-        self.auto_hidden=False; self.autohide_timer=0; self.desktop_monitor=None
+        self.auto_hidden=False; self.autohide_timer=0; self.desktop_monitor=None; self.hotkey=None
         self.expanded=False; self.open_timer=0; self.close_timer=0; self.busy=0
         self.popovers=[]; self.settings_window=None; self.audio_sync=False
         self.window=Gtk.ApplicationWindow(application=self,title='Floating Island')
@@ -199,6 +201,7 @@ class Island(Gtk.Application):
         self.configure_autohide()
         self.setup_desktop()
         self.finish_motion()
+        self.configure_shortcut()
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,signal.SIGTERM,self.stop)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,signal.SIGINT,self.stop)
 
@@ -287,11 +290,14 @@ class Island(Gtk.Application):
 
     def enter(self,*_):
         if self.close_timer: GLib.source_remove(self.close_timer); self.close_timer=0
-        if not self.expanded and not self.open_timer and (self.motion_tick or GLib.get_monotonic_time()>=getattr(self,'hover_until',0)):
+        if self.config['hover_open'] and not self.expanded and not self.open_timer and (self.motion_tick or GLib.get_monotonic_time()>=getattr(self,'hover_until',0)):
             self.open_timer=GLib.timeout_add(self.config['open_delay'],self.hover_open)
         return False
 
-    def hover_open(self): self.open_timer=0; self.expand(True); return False
+    def hover_open(self):
+        self.open_timer=0
+        if self.config['hover_open']: self.expand(True)
+        return False
 
     def leave(self,w,event):
         if event.detail==Gdk.NotifyType.INFERIOR: return False
@@ -307,6 +313,7 @@ class Island(Gtk.Application):
         if self.busy or any(p.get_visible() for p in self.popovers) or self.settings_window or self.location_dialog: return False
         pointer=Gdk.Display.get_default().get_default_seat().get_pointer()
         _,x,y=pointer.get_position(); wx,wy,width,height=self.visible_bounds()
+        if not self.expanded and self.edge_contains(x,y,(wx,wy,width,height)): return False
         if not (wx<=x<wx+width and wy<=y<wy+height):
             self.expand(False)
             if self.config['auto_hide']: GLib.timeout_add(200,self.hide_island)
@@ -318,8 +325,7 @@ class Island(Gtk.Application):
     def expand(self,expanded):
         if not expanded and self.busy: return
         if expanded:
-            self.auto_hidden=False
-            self.window.show()
+            self.show_island()
         previous=self.expanded
         start=self.motion_frame.visual or tuple(self.window.get_size())
         animate=self.config['animations'] and (previous!=expanded or self.motion_tick)
@@ -765,6 +771,38 @@ class Island(Gtk.Application):
         pop.connect('key-press-event',lambda w,e:(pop.popdown() or True) if e.keyval==Gdk.KEY_Escape else False)
         return pop,box
 
+    def show_island(self):
+        was_hidden=self.auto_hidden or not self.window.get_visible()
+        self.auto_hidden=False
+        # GTK can report stale geometry while an unmapped window is being resized.
+        # Set the intended position before mapping instead of reusing that cache.
+        if was_hidden: self.last_position=None; self.position()
+        self.window.show()
+
+    def activation_bounds(self):
+        display=Gdk.Display.get_default()
+        rect=display.get_monitor(min(self.config['monitor'],display.get_n_monitors()-1)).get_geometry()
+        width,height=self.capsule_size()
+        canvas=self.motion_frame.geometry or (width,height)
+        left=max(rect.x,min(rect.x+rect.width-canvas[0],rect.x+(rect.width-canvas[0])//2+self.config['offset']))
+        return left+(canvas[0]-width)//2,rect.y+self.config['top'],width,height
+
+    def configure_shortcut(self):
+        if self.hotkey: self.hotkey.close(); self.hotkey=None
+        if self.config['global_shortcut']:
+            self.hotkey=Hotkey(self.toggle_visibility)
+            if self.hotkey.error: self.status.set_text(self.hotkey.error)
+
+    def toggle_visibility(self):
+        if self.busy or self.settings_window or self.location_dialog or self.popovers: return
+        if self.auto_hidden or not self.window.get_visible():
+            self.show_island(); self.expand(True)
+        else:
+            # Explicit hiding also works when automatic hiding is disabled.
+            self.expand(False)
+            self.hide_zone=self.activation_bounds()
+            self.auto_hidden=True; self.window.hide()
+
     def configure_autohide(self):
         if self.autohide_timer:
             GLib.source_remove(self.autohide_timer); self.autohide_timer=0
@@ -781,19 +819,28 @@ class Island(Gtk.Application):
         _,x,y=Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
         wx,wy,width,height=self.visible_bounds()
         if wx<=x<wx+width and wy<=y<wy+height: return False
-        self.hide_zone=(wx,wy,width,height)
+        self.hide_zone=self.activation_bounds()
         self.auto_hidden=True; self.window.hide()
         return False
 
+    def edge_contains(self,x,y,bounds):
+        wx,wy,width,height=bounds
+        monitor=self.window.get_display().get_monitor_at_point(wx,wy)
+        rect=monitor.get_geometry()
+        return wx-12<=x<wx+width+12 and rect.y<=y<rect.y+3
+
     def autohide_tick(self):
+        _,x,y=Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
         if self.auto_hidden:
             if self.config['hide_fullscreen'] and self.windows.fullscreen(): return True
-            _,x,y=Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
-            wx,wy,width,height=self.hide_zone
-            # Reachable from the top edge even when the configured top margin is nonzero.
-            rect=self.window.get_display().get_monitor_at_point(wx,wy).get_geometry()
-            if wx-12<=x<wx+width+12 and rect.y<=y<wy+height+12:
-                self.auto_hidden=False; self.window.show(); self.position(); self.enter()
+            if self.edge_contains(x,y,self.hide_zone):
+                self.show_island(); self.enter(); self.schedule_close()
+        elif not self.expanded and not self.close_timer:
+            bounds=self.visible_bounds();wx,wy,width,height=bounds
+            # The top-edge trigger is outside the native input shape, so it does
+            # not generate a leave event when the pointer retreats from that strip.
+            if not (wx<=x<wx+width and wy<=y<wy+height) and not self.edge_contains(x,y,bounds):
+                self.schedule_close()
         return True
 
     def setup_desktop(self):
@@ -921,7 +968,7 @@ class Island(Gtk.Application):
         scroll=Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
         dialog.get_content_area().pack_start(scroll,True,True,0)
         grid=Gtk.Grid(column_spacing=16,row_spacing=9,margin=18); scroll.add(grid); fields={}
-        names={'monitor':'رقم الشاشة (بدءًا من 0)','top':'المسافة من الأعلى','offset':'الإزاحة الأفقية','width':'عرض اللوحة المفتوحة (بكسل)','height':'ارتفاع اللوحة المفتوحة (بكسل)','opacity':'الشفافية','color':'لون الخلفية','open_delay':'مهلة الفتح (مللي ثانية)','close_delay':'مهلة الإغلاق (مللي ثانية)','animations':'الحركة','auto_hide':'إخفاء الجزيرة تلقائيًا وإظهارها عند اقتراب المؤشر','hide_fullscreen':'إخفاء أثناء ملء الشاشة','all_workspaces':'نوافذ جميع مساحات العمل','show_keyboard':'إظهار اللغة','show_audio':'إظهار الصوت','show_network':'إظهار الشبكة','show_bluetooth':'إظهار Bluetooth','show_battery':'إظهار البطارية','notifications_enabled':'استقبال الإشعارات في الجزيرة','notification_private':'إخفاء عنوان ونص الإشعارات'}
+        names={'monitor':'رقم الشاشة (بدءًا من 0)','top':'المسافة من الأعلى','offset':'الإزاحة الأفقية','width':'عرض اللوحة المفتوحة (بكسل)','height':'ارتفاع اللوحة المفتوحة (بكسل)','opacity':'الشفافية','color':'لون الخلفية','open_delay':'مهلة الفتح (مللي ثانية)','close_delay':'مهلة الإغلاق (مللي ثانية)','animations':'الحركة','auto_hide':'إخفاء تلقائي وإظهار الكبسولة من الحافة العليا','hover_open':'فتح اللوحة بمرور المؤشر (بدل النقر فقط)','global_shortcut':'تفعيل اختصار Ctrl+Alt+I لإظهار الجزيرة وإخفائها','hide_fullscreen':'إخفاء أثناء ملء الشاشة','all_workspaces':'نوافذ جميع مساحات العمل','show_keyboard':'إظهار اللغة','show_audio':'إظهار الصوت','show_network':'إظهار الشبكة','show_bluetooth':'إظهار Bluetooth','show_battery':'إظهار البطارية','notifications_enabled':'استقبال الإشعارات في الجزيرة','notification_private':'إخفاء عنوان ونص الإشعارات'}
         limits={'monitor':(0,max(0,Gdk.Display.get_default().get_n_monitors()-1),1),'top':(0,400,1),'offset':(-4000,4000,1),'width':(320,1600,10),'height':(340,1400,10),'opacity':(0.3,1,0.01),'open_delay':(0,3000,10),'close_delay':(100,5000,10)}
         hint=label('العرض والارتفاع يخصّان اللوحة المفتوحة فقط، وتُصغّر المحتويات معهما. تُقيَّد الأبعاد بمساحة الشاشة. المعاينة مباشرة؛ إلغاء يعيد المقاس السابق.')
         hint.set_line_wrap(True); hint.set_max_width_chars(45)
@@ -960,7 +1007,7 @@ class Island(Gtk.Application):
             if result!=Gtk.ResponseType.OK:
                 self.config.data['width'],self.config.data['height']=original_size
                 self.layout_panel()
-            self.settings_window=None; d.destroy(); self.configure_autohide(); self.schedule_close()
+            self.settings_window=None; d.destroy(); self.configure_autohide(); self.configure_shortcut(); self.schedule_close()
         dialog.connect('response',response); dialog.show_all(); dialog.present()
 
     def shutdown_app(self,*_):
@@ -969,6 +1016,7 @@ class Island(Gtk.Application):
         for name in ('clock_timer','weather_timer','autohide_timer','desktop_refresh_timer','motion_pending'):
             timer=getattr(self,name,0)
             if timer: GLib.source_remove(timer); setattr(self,name,0)
+        if self.hotkey: self.hotkey.close(); self.hotkey=None
         if self.desktop_monitor: self.desktop_monitor.cancel()
         if hasattr(self,'notifications'): self.notifications.close()
         if hasattr(self,'audio'): self.audio.close()

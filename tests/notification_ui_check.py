@@ -22,7 +22,7 @@ class FixtureNotifications(Notifications):
 with patch('island.app.Notifications',FixtureNotifications):
     app=Island()
     app.config.data.update(weather_location='',width=520,height=642,color='#171b26',opacity=1.0,animations=False,notification_private=True,notifications_enabled=True)
-    app.config.data['auto_hide']=False; app.register(None); app.activate()
+    app.config.data['auto_hide']=False; app.config.data['global_shortcut']=False; app.config.data['hover_open']=True; app.register(None); app.activate()
 app.desktop_folder=None; app.refresh_desktop()
 if app.desktop_monitor: app.desktop_monitor.cancel()
 

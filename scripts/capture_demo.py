@@ -11,7 +11,7 @@ from gi.repository import Gdk, Gtk
 
 app=Island()
 app.config.data.update(weather_location='',notifications_enabled=False,opacity=1.0,animations=False,show_network=True,show_bluetooth=True,show_audio=True,show_keyboard=True)
-app.config.data['auto_hide']=False; app.register(None); app.activate()
+app.config.data['auto_hide']=False; app.config.data['global_shortcut']=False; app.config.data['hover_open']=True; app.register(None); app.activate()
 app.desktop_folder=None; app.refresh_desktop()
 if app.desktop_monitor: app.desktop_monitor.cancel()
 

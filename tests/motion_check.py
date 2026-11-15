@@ -15,7 +15,7 @@ def spin(seconds):
 
 app=Island(); app.set_application_id('io.github.floatingisland.MotionTest')
 app.config.data.update(width=520,height=642,animations=True,auto_hide=False,notifications_enabled=False,weather_location='')
-app.register(None);app.activate();app.windows.items=lambda *_:[]
+app.config.data['global_shortcut']=False;app.config.data['hover_open']=True;app.register(None);app.activate();app.windows.items=lambda *_:[]
 app.desktop_folder=None;app.refresh_desktop()
 if app.desktop_monitor: app.desktop_monitor.cancel()
 events=[]

@@ -6,8 +6,8 @@
   },
   {
     "path": "README.md",
-    "sha256": "181b9558e250abf767ba90037fb1c1f484d5346c9047147a56144deb97739ed7",
-    "bytes": 26128
+    "sha256": "63083193d2ede503fe8403d896b2bcb9734e16bf8958625424b9fbc1814d4195",
+    "bytes": 27669
   },
   {
     "path": "LICENSE",
@@ -31,18 +31,23 @@
   },
   {
     "path": "island/__init__.py",
-    "sha256": "38ac3c152fa964b22e689230521cf60120c172fdd257f0fbf1e6d8b6bac7c5ba",
+    "sha256": "488004a79b8c6700b5c434d9a4c644cd9b54d5dbd38e486a49c25b0b0c166a26",
     "bytes": 82
   },
   {
     "path": "island/app.py",
-    "sha256": "13331dcff7dfd0e7518a89a56a8dcdda67f198350d7b356658b42f7eacc7b8b9",
-    "bytes": 62908
+    "sha256": "62168e77083bec09dca8fa7117810ef1d42402adf463246825f36eeb802ce4cd",
+    "bytes": 65459
   },
   {
     "path": "island/config.py",
-    "sha256": "ca4afaa6ae876bdfb4a1075e6e9419c29cf92032d721131d2b5d21f704a10e54",
-    "bytes": 2002
+    "sha256": "103705bda9f7bd2229003d3842fb176be8a15cd421cb74f35568bb1bf631af9f",
+    "bytes": 2041
+  },
+  {
+    "path": "island/hotkey.py",
+    "sha256": "137bdf43898aca616d4dc2c4cd977d89364ff354b334ba63034adc7d74a463d5",
+    "bytes": 3822
   },
   {
     "path": "island/layout.py",
@@ -81,8 +86,8 @@
   },
   {
     "path": "scripts/capture_demo.py",
-    "sha256": "c3b0b738ffcf5d9b7d8179ef9bb3e5602c165407c265c3859e917bcc92af15ec",
-    "bytes": 2383
+    "sha256": "b6427b3ad23de6b50596e6a3a86086c704fd778c96b6aa16829c09e0ca070e19",
+    "bytes": 2461
   },
   {
     "path": "scripts/install.py",
@@ -115,24 +120,29 @@
     "bytes": 287
   },
   {
+    "path": "tests/browser_access_check.py",
+    "sha256": "e99fa692361957cdd03edc2933d1030391409f12e8eaf70b5385b5c16df47a7e",
+    "bytes": 4437
+  },
+  {
     "path": "tests/desktop_autohide_check.py",
-    "sha256": "fe439087c7844b1d0b9955220efa9ae4003ecd0a27744f4ecc32f430e87483c8",
-    "bytes": 4432
+    "sha256": "b542440ea8b576657046c0409f4aac47c17a72b209e81b50cb3781a76d3b07c1",
+    "bytes": 4568
   },
   {
     "path": "tests/motion_check.py",
-    "sha256": "4c2889656c6ee8c227667b7f6145b8ae187caa2c3909ed9aa0181c6acdbaa79c",
-    "bytes": 4387
+    "sha256": "2389d5f1fc896d91a7ee3b3c55db619dd704615d29c3fa6f61ab14a1585adf22",
+    "bytes": 4463
   },
   {
     "path": "tests/notification_ui_check.py",
-    "sha256": "f417b25fb3811a733412c5f9e7ffa9ce17d027829ff24b080db8752d43319a11",
-    "bytes": 7837
+    "sha256": "a89be756ca18b23e97daa3af3905d87a902a90be02da47fb324c4a94ad573040",
+    "bytes": 7915
   },
   {
     "path": "tests/sizing_check.py",
-    "sha256": "9e9799f4f3a7ad66e22ec2295e1d85089154ffa807b7d8b650cd195ad8fe0fdf",
-    "bytes": 4545
+    "sha256": "ba3763df4934e448965ef2a423952e6e0ed3cb6149e2c8967006cb30a58cb812",
+    "bytes": 4623
   },
   {
     "path": "tests/test_config.py",
@@ -156,8 +166,8 @@
   },
   {
     "path": "tests/ui_check.py",
-    "sha256": "1399c828708d6e73f9afbe77cc32e4ff9b1a54b95851d90a019c2d3d49a0d93b",
-    "bytes": 10459
+    "sha256": "489d3d930feabd5eb7aa4df5872a6ea6ebedabd81890fa418536807dd26ef5d6",
+    "bytes": 10537
   },
   {
     "path": "tests/README.md",
@@ -166,13 +176,13 @@
   },
   {
     "path": "docs/RELEASE.md",
-    "sha256": "a0f8fb0164d19c137852fba18cdf4bee59d1ca9bd4e19717da1b16e5f1d29aa1",
-    "bytes": 1166
+    "sha256": "6cf3319fb2aae05f30eff00c0706c012787614983bc7dcb349c72318ea8a74a0",
+    "bytes": 1852
   },
   {
     "path": "docs/TESTING.md",
-    "sha256": "3887e539e62d800313cd76f7098c7e887e05f641fb0ba79e1a52104796ed7989",
-    "bytes": 19432
+    "sha256": "4816ef0a70d1c67d1a65b626dfa4ce661c1e11dd3ecb59c885165addfce11a16",
+    "bytes": 20328
   },
   {
     "path": "docs/performance.json",

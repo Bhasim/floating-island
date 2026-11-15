@@ -15,7 +15,7 @@ def spin(seconds=.4):
         while Gtk.events_pending(): Gtk.main_iteration_do(False)
         time.sleep(.005)
 
-app=Island(); app.set_application_id('io.github.floatingisland.TestDesktop'); app.config.data.update(notifications_enabled=False,weather_location='',auto_hide=False,animations=False)
+app=Island(); app.set_application_id('io.github.floatingisland.TestDesktop'); app.config.data.update(notifications_enabled=False,weather_location='',auto_hide=False,animations=False,hover_open=False,global_shortcut=False)
 app.register(None); app.activate(); spin()
 x=C.CDLL('libX11.so.6'); xt=C.CDLL('libXtst.so.6')
 x.XOpenDisplay.restype=C.c_void_p; d=x.XOpenDisplay(None)
@@ -27,8 +27,10 @@ move(5,700)
 app.config.data['auto_hide']=True; app.configure_autohide(); spin(1.3)
 assert app.auto_hidden and not app.window.get_visible(), 'hide after pointer leaves'
 wx,wy,w,h=app.hide_zone
-move(wx+w//2,wy+2); spin(.5)
-assert app.window.get_visible() and app.expanded, 'reveal and expand at hotspot'
+move(wx+w//2,20); spin(.5)
+assert app.auto_hidden, 'browser tab row does not reveal hidden island'
+move(wx+w//2,0); spin(.5)
+assert app.window.get_visible() and not app.expanded, 'edge reveals capsule only'
 app.settings(); move(5,700); spin(1.2)
 assert app.window.get_visible(), 'settings prevent hiding'
 app.settings_window.response(Gtk.ResponseType.CANCEL); spin(1.3)
