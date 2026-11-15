@@ -13,7 +13,9 @@ import gi
 gi.require_version('GdkX11','3.0')
 from gi.repository import GdkX11
 
-app=Island(); app.config.data['weather_location']=''; app.config.data['opacity']=1.0; app.register(None); app.activate()
+app=Island(); app.config.data['weather_location']=''; app.config.data['notifications_enabled']=False; app.config.data['opacity']=1.0; app.config.data['auto_hide']=False; app.register(None); app.activate()
+app.desktop_folder=None; app.refresh_desktop()
+if app.desktop_monitor: app.desktop_monitor.cancel()
 
 def spin(seconds=0.3):
     end=time.monotonic()+seconds

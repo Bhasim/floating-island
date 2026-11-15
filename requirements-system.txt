@@ -16,6 +16,7 @@ upower
 blueman
 network-manager-gnome
 xfce4-terminal
-# UI test only:
+# Test tools (private D-Bus bus and UI):
+dbus-daemon
 libxtst6
 wmctrl

@@ -24,4 +24,5 @@ apps.mkdir(parents=True,exist_ok=True)
 exe=str(binpath).replace('\\','\\\\').replace('"','\\"').replace('`','\\`').replace('$','\\$').replace('%','%%')
 (apps/'floating-island.desktop').write_text(f'[Desktop Entry]\nType=Application\nName=Floating Island\nName[ar]=الجزيرة العائمة\nComment=Lightweight X11 desktop controls\nExec="{exe}"\nIcon=view-grid-symbolic\nTerminal=false\nCategories=Utility;\nStartupNotify=false\n')
 print('Installed:',binpath)
-print('Autostart remains disabled.')
+autostart=Path(os.environ.get('XDG_CONFIG_HOME',Path.home()/'.config'))/'autostart/floating-island.desktop'
+print('Existing autostart entry preserved.' if autostart.exists() else 'Autostart remains disabled.')

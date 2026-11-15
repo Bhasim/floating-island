@@ -10,7 +10,9 @@ import gi
 gi.require_version('Gtk','3.0')
 gi.require_version('Gdk','3.0')
 from gi.repository import Gtk, Gdk, Gio, GLib, Pango
+from .notifications import Notifications
 from .layout import panel_metrics
+from .motion import MorphFrame, Spring
 from .weather import Weather
 from .config import Config
 from .services import Windows, Keyboard, Audio, Network, Bluez, Battery, background
@@ -52,7 +54,9 @@ class Island(Gtk.Application):
         if self.window: return
         self.windows=Windows(); self.keyboard=Keyboard(); self.audio=Audio()
         self.network=Network(); self.bluez=Bluez(); self.battery=Battery()
+        self.notifications=Notifications(enabled=False); self.revealed_notifications=set()
         self.weather=Weather(self.config); self.clock_timer=0; self.weather_timer=0; self.location_dialog=None
+        self.auto_hidden=False; self.autohide_timer=0; self.desktop_monitor=None
         self.expanded=False; self.open_timer=0; self.close_timer=0; self.busy=0
         self.popovers=[]; self.settings_window=None; self.audio_sync=False
         self.window=Gtk.ApplicationWindow(application=self,title='Floating Island')
@@ -71,13 +75,21 @@ class Island(Gtk.Application):
         w.connect('key-press-event',self.key)
         w.connect('size-allocate',self.allocated)
         self.outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=0)
-        w.add(self.outer)
-        self.cap=Gtk.Box(spacing=10); self.cap.set_halign(Gtk.Align.CENTER)
+        self.motion_frame=MorphFrame(); self.motion_frame.add(self.outer); w.add(self.motion_frame)
+        self.motion_tick=0; self.motion_pending=0; self.motion_spring=None
+        self.cap=Gtk.Box(spacing=10); self.cap.set_name('island-capsule'); self.cap.set_halign(Gtk.Align.CENTER)
         self.outer.pack_start(self.cap,False,False,0)
         self.dot=button(icon='view-grid-symbolic',callback=lambda:self.expand(not self.expanded)); self.dot.set_tooltip_text('فتح الجزيرة / إغلاقها')
         self.cap.pack_start(self.dot,False,False,2)
         self.summary=button('…',callback=lambda:self.expand(not self.expanded))
+        self.summary.get_child().set_ellipsize(Pango.EllipsizeMode.END)
+        self.summary.get_child().set_width_chars(1)
         self.cap.pack_start(self.summary,False,False,0)
+        self.notification_badge=button('0',icon='preferences-system-notifications-symbolic',callback=self.show_notifications)
+        self.notification_badge.set_always_show_image(True)
+        self.notification_badge.get_style_context().add_class('notification-badge')
+        self.notification_badge.set_no_show_all(True)
+        self.cap.pack_start(self.notification_badge,False,False,0)
         self.cap.pack_start(button(icon='emblem-system-symbolic',callback=self.settings),False,False,2)
         self.reveal=Gtk.Revealer(); self.outer.pack_start(self.reveal,True,True,0)
         self.panel=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
@@ -134,7 +146,35 @@ class Island(Gtk.Application):
         self.netbutton=button(callback=self.network_menu); self.netbutton.set_hexpand(True); row.pack_start(self.netbutton,True,True,0)
         self.btbutton=button(callback=self.bluetooth_menu); row.pack_start(self.btbutton,False,False,0)
         self.batlabel=label(''); self.controls.pack_start(self.batlabel,False,False,0)
+        self.notification_section=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=5)
+        self.panel.pack_start(self.notification_section,False,False,0)
+        notification_head=Gtk.Box(spacing=5)
+        self.notification_section.pack_start(notification_head,False,False,0)
+        self.notification_heading=label('الإشعارات'); notification_head.pack_start(self.notification_heading,True,True,0)
+        self.notifications_read_all=button('قراءة الكل',callback=self.notifications.mark_read)
+        self.notifications_read_all.set_tooltip_text('اعتبار الكل مقروءًا داخل الجزيرة فقط')
+        notification_head.pack_start(self.notifications_read_all,False,False,0)
+        self.notifications_clear_all=button('مسح الكل',callback=self.notifications.clear)
+        self.notifications_clear_all.set_tooltip_text('مسح قائمة الجزيرة فقط، دون حذف رسائل البرامج')
+        notification_head.pack_start(self.notifications_clear_all,False,False,0)
+        self.notification_status=label('جارٍ الاتصال بخدمة الإشعارات…')
+        self.notification_status.set_line_wrap(True)
+        self.notification_section.pack_start(self.notification_status,False,False,0)
+        self.notification_scroll=Gtk.ScrolledWindow()
+        self.notification_scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+        self.notification_scroll.set_propagate_natural_height(True)
+        self.notification_rows=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=5)
+        self.notification_scroll.add(self.notification_rows)
+        self.notification_section.pack_start(self.notification_scroll,True,True,0)
+        self.notification_widgets={}
+        self.notifications.connect('changed',self.queue_notifications)
         self.status=label(self.config.warning); self.status.set_line_wrap(True); self.panel.pack_start(self.status,False,False,0)
+        self.desktop_scroll=Gtk.ScrolledWindow()
+        self.desktop_scroll.set_policy(Gtk.PolicyType.AUTOMATIC,Gtk.PolicyType.NEVER)
+        self.desktop_scroll.set_min_content_height(40)
+        self.desktop_icons=Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,spacing=4)
+        self.desktop_scroll.add(self.desktop_icons)
+        self.panel.pack_start(self.desktop_scroll,False,False,0)
         foot=Gtk.Box(spacing=8); self.panel.pack_start(foot,False,False,0)
         foot.pack_end(button('خروج',callback=self.quit),False,False,0)
         foot.pack_end(button('الإعدادات',callback=self.settings),False,False,0)
@@ -155,6 +195,10 @@ class Island(Gtk.Application):
         remember(self.panel)
         self.css=Gtk.CssProvider(); Gtk.StyleContext.add_provider_for_screen(w.get_screen(),self.css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.apply_style(); w.show_all(); self.update(); self.update_weather(); self.update_clock(); self.window_changed(); self.position()
+        self.notifications.set_enabled(self.config['notifications_enabled']); self.update_notifications()
+        self.configure_autohide()
+        self.setup_desktop()
+        self.finish_motion()
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,signal.SIGTERM,self.stop)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT,signal.SIGINT,self.stop)
 
@@ -163,16 +207,20 @@ class Island(Gtk.Application):
     def draw_background(self,w,cr):
         cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0,0,0,0); cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        Gtk.render_background(w.get_style_context(),cr,0,0,w.get_allocated_width(),w.get_allocated_height())
-        Gtk.render_frame(w.get_style_context(),cr,0,0,w.get_allocated_width(),w.get_allocated_height())
+        width,height=self.motion_frame.visual or (w.get_allocated_width(),w.get_allocated_height())
+        x=(w.get_allocated_width()-width)//2
+        Gtk.render_background(w.get_style_context(),cr,x,0,width,height)
+        Gtk.render_frame(w.get_style_context(),cr,x,0,width,height)
         return False
 
     def apply_style(self):
         s=getattr(self,'layout_scale',1.0)
         c=self.config['color']; r,g,b=[int(c[i:i+2],16) for i in (1,3,5)]
-        self.css.load_from_data(f'''
-        #island {{ background-color: rgba({r},{g},{b},{self.config['opacity']}); color: #edf2ff; border-radius: 20px; border: 1px solid #394052; }}
+        stylesheet=f'''
+        #island {{ background-color: rgba({r},{g},{b},{self.config['opacity']}); color: #edf2ff; font-size: 17px; border-radius: 20px; border: 1px solid #394052; }}
         #island button {{ color: #edf2ff; border-radius: 12px; padding: 7px; background: transparent; border: none; box-shadow: none; }}
+        #island #island-capsule {{ font-size: 17px; }}
+        #island .notification-badge {{ min-width: 0; min-height: 0; padding: 3px; }}
         #island button:hover {{ background: #333e54; }}
         #island .clock {{ font-size: 31px; font-weight: bold; }}
         #island .temperature {{ font-size: 22px; font-weight: bold; }}
@@ -184,23 +232,27 @@ class Island(Gtk.Application):
         #island label {{ color: #edf2ff; }}
         #island scale highlight {{ background: #8cbcff; }}
         #island separator {{ background: #394052; }}
-        #island #expanded-panel {{ font-size: {max(7,13*s):.2f}px; }}
+        #island #expanded-panel {{ font-size: {max(7,17*s):.2f}px; }}
         #island #expanded-panel button {{ padding: {max(1,7*s):.2f}px; min-height: 0; min-width: 0; border-radius: {12*s:.2f}px; }}
-        #island #expanded-panel .registration {{ color: #a7b3c9; font-size: {max(7,10*s):.2f}px; }}
-        #island #expanded-panel .clock {{ font-size: {31*s:.2f}px; }}
-        #island #expanded-panel .temperature {{ font-size: {22*s:.2f}px; }}
+        #island #expanded-panel .notification-unread {{ border-right: 2px solid #8cbcff; background: rgba(120,150,200,0.08); }}
+        #island #expanded-panel .registration {{ color: #a7b3c9; font-size: {max(7,12*s):.2f}px; }}
+        #island #expanded-panel .clock {{ font-size: {37*s:.2f}px; }}
+        #island #expanded-panel .temperature {{ font-size: {26*s:.2f}px; }}
         #island #expanded-panel scale {{ padding: {5*s:.2f}px; min-height: 0; }}
         #island #expanded-panel scale trough {{ min-height: {max(2,4*s):.2f}px; }}
         #island #expanded-panel scale slider {{ min-width: {max(7,16*s):.2f}px; min-height: {max(7,16*s):.2f}px; margin: 0; }}
         #island #expanded-panel flowbox {{ padding: 0; }}
         #island #expanded-panel flowboxchild {{ padding: {2*s:.2f}px; min-height: 0; min-width: 0; }}
         #island #expanded-panel .weather-card {{ border-radius: {16*s:.2f}px; }}
-        '''.encode())
-        self.reveal.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN if self.config['animations'] else Gtk.RevealerTransitionType.NONE)
+        '''.encode()
+        if stylesheet!=getattr(self,'last_stylesheet',None):
+            self.css.load_from_data(stylesheet); self.last_stylesheet=stylesheet
+        self.reveal.set_transition_type(Gtk.RevealerTransitionType.NONE)
         self.reveal.set_transition_duration(140)
 
     def screen_changed(self,*_):
         if self.expanded: self.layout_panel()
+        else: self.shrink()
         self.position()
 
     def position(self):
@@ -208,7 +260,8 @@ class Island(Gtk.Application):
         display=Gdk.Display.get_default(); n=display.get_n_monitors()
         if not n: return
         m=display.get_monitor(min(self.config['monitor'],n-1)); rect=m.get_geometry()
-        width,height=self.window.get_size()
+        geometry=getattr(getattr(self,'motion_frame',None),'geometry',None)
+        width,height=geometry or self.window.get_size()
         x=max(rect.x,min(rect.x+rect.width-width,rect.x+(rect.width-width)//2+self.config['offset']))
         target=(x,rect.y+min(self.config['top'],max(0,rect.height-height)))
         if getattr(self,'last_position',None)!=target:
@@ -216,16 +269,17 @@ class Island(Gtk.Application):
 
     def allocated(self,w,allocation):
         # Shape both the visible and input regions, so invisible corners pass clicks through.
-        width,height=allocation.width,allocation.height
-        if getattr(self,'last_shape',None)==(width,height):
+        width,height=self.motion_frame.visual or (allocation.width,allocation.height)
+        offset=(allocation.width-width)//2
+        if getattr(self,'last_shape',None)==(width,height,offset):
             self.position(); return
-        self.last_shape=(width,height)
+        self.last_shape=(width,height,offset)
         region=cairo.Region(); radius=min(20,height//2)
-        if height>2*radius: region.union(cairo.RectangleInt(0,radius,width,height-2*radius))
+        if height>2*radius: region.union(cairo.RectangleInt(offset,radius,width,height-2*radius))
         for y in list(range(radius))+list(range(height-radius,height)):
             dy=max(0,radius-y-0.5,y+0.5-(height-radius))
             inset=math.ceil(radius-math.sqrt(max(0,radius*radius-dy*dy))) if dy else 0
-            region.union(cairo.RectangleInt(inset,y,max(1,width-2*inset),1))
+            region.union(cairo.RectangleInt(offset+inset,y,max(1,width-2*inset),1))
         if w.get_window():
             w.get_window().input_shape_combine_region(region,0,0)
             w.get_window().shape_combine_region(region,0,0)
@@ -233,7 +287,7 @@ class Island(Gtk.Application):
 
     def enter(self,*_):
         if self.close_timer: GLib.source_remove(self.close_timer); self.close_timer=0
-        if not self.expanded and not self.open_timer and GLib.get_monotonic_time()>=getattr(self,'hover_until',0):
+        if not self.expanded and not self.open_timer and (self.motion_tick or GLib.get_monotonic_time()>=getattr(self,'hover_until',0)):
             self.open_timer=GLib.timeout_add(self.config['open_delay'],self.hover_open)
         return False
 
@@ -252,8 +306,10 @@ class Island(Gtk.Application):
         self.close_timer=0
         if self.busy or any(p.get_visible() for p in self.popovers) or self.settings_window or self.location_dialog: return False
         pointer=Gdk.Display.get_default().get_default_seat().get_pointer()
-        _,x,y=pointer.get_position(); wx,wy=self.window.get_position(); width,height=self.window.get_size()
-        if not (wx<=x<wx+width and wy<=y<wy+height): self.expand(False)
+        _,x,y=pointer.get_position(); wx,wy,width,height=self.visible_bounds()
+        if not (wx<=x<wx+width and wy<=y<wy+height):
+            self.expand(False)
+            if self.config['auto_hide']: GLib.timeout_add(200,self.hide_island)
         return False
 
     def hold(self): self.busy+=1; return False
@@ -261,12 +317,29 @@ class Island(Gtk.Application):
 
     def expand(self,expanded):
         if not expanded and self.busy: return
+        if expanded:
+            self.auto_hidden=False
+            self.window.show()
+        previous=self.expanded
+        start=self.motion_frame.visual or tuple(self.window.get_size())
+        animate=self.config['animations'] and (previous!=expanded or self.motion_tick)
+        if animate:
+            self.motion_frame.visual=start
+            self.motion_frame.geometry=self.motion_canvas_size()
+            self.motion_frame.content=tuple(self.panel_size())
+            self.motion_frame.queue_resize()
+        self.motion_preparing=animate
         self.expanded=expanded
         if not expanded:
+            self.revealed_notifications.clear()
+            self.update_notifications()
             self.hover_until=GLib.get_monotonic_time()+400000
             if self.open_timer: GLib.source_remove(self.open_timer); self.open_timer=0
         if expanded:
+            if animate and not previous and not self.motion_tick: self.panel.set_opacity(0)
+            self.cap.set_size_request(-1,-1)
             self.panel.show()
+            self.update_notifications(relayout=False)
             self.layout_panel()
             self.update_clock(); self.weather.refresh()
             if not self.weather_timer: self.weather_timer=GLib.timeout_add_seconds(900,self.weather_tick)
@@ -274,10 +347,97 @@ class Island(Gtk.Application):
             for name in ('clock_timer','weather_timer'):
                 timer=getattr(self,name,0)
                 if timer: GLib.source_remove(timer); setattr(self,name,0)
-        self.reveal.set_reveal_child(expanded)
-        if not expanded: self.panel.set_size_request(-1,-1)
-        # GtkWindow does not shrink automatically after the revealer animation.
-        GLib.timeout_add(170,self.shrink)
+        self.motion_preparing=False
+        self.reveal.set_reveal_child(expanded or animate)
+        if animate:
+            if self.motion_pending: GLib.source_remove(self.motion_pending)
+            self.motion_pending=GLib.timeout_add(25,self.start_motion,start)
+        else:
+            self.finish_motion()
+
+
+    def visible_bounds(self):
+        x,y=self.window.get_position()
+        width,height=self.window.get_size()
+        visual=self.motion_frame.visual
+        if visual:
+            x+=(width-visual[0])//2
+            width,height=visual
+        return x,y,width,height
+
+    def layout_capsule(self):
+        # The capsule keeps the same font, spacing and text constraint in both states.
+        self.cap.set_size_request(-1,-1)
+        self.cap.set_spacing(10)
+        self.summary.get_child().set_ellipsize(Pango.EllipsizeMode.END)
+        self.summary.get_child().set_width_chars(1)
+        self.summary.get_child().set_max_width_chars(-1)
+        visible=[w for w in self.cap.get_children() if w.get_visible()]
+        other=sum(w.get_preferred_width()[1] for w in visible if w is not self.summary)+10*max(0,len(visible)-1)
+        letter=max(1,self.summary.create_pango_layout('M').get_pixel_size()[0])
+        width=self.panel_size()[0]
+        self.summary.get_child().set_max_width_chars(max(1,(width-other-4)//letter))
+
+    def capsule_size(self):
+        self.layout_capsule()
+        self.capsule_dimensions=(self.cap.get_preferred_width()[1]+2,self.cap.get_preferred_height()[1]+2)
+        return self.capsule_dimensions
+
+    def motion_canvas_size(self):
+        width,height=self.panel_size()
+        capsule=getattr(self,'capsule_dimensions',(0,0))
+        return max(width,capsule[0]),max(height,capsule[1])
+
+    def start_motion(self,start):
+        self.motion_pending=0
+        target=tuple(self.panel_size()) if self.expanded else self.capsule_size()
+        if not self.motion_spring: self.motion_spring=Spring(*start)
+        self.motion_spring.target=list(target)
+        if not self.motion_tick:
+            self.motion_time=0
+            self.motion_tick=self.window.add_tick_callback(self.animate_motion)
+        return False
+
+    def animate_motion(self,widget,clock):
+        now=clock.get_frame_time()
+        dt=min(.05,(now-self.motion_time)/1000000) if self.motion_time else 1/60
+        self.motion_time=now
+        done=self.motion_spring.step(dt)
+        width,height=[max(1,round(v)) for v in self.motion_spring.value]
+        self.motion_frame.visual=(width,height)
+        self.allocated(self.window,self.window.get_allocation())
+        self.window.queue_draw()
+        cap_height=self.cap.get_preferred_height()[1]
+        full_height=self.motion_frame.content[1]
+        progress=max(0,min(1,(height-cap_height)/max(1,full_height-cap_height)))
+        self.panel.set_opacity(max(0,min(1,(progress-.15)/.7)))
+        self.position()
+        if done:
+            self.motion_tick=0; self.finish_motion(); return False
+        return True
+
+    def finish_motion(self):
+        if self.motion_tick:
+            self.window.remove_tick_callback(self.motion_tick); self.motion_tick=0
+        if self.motion_pending:
+            GLib.source_remove(self.motion_pending); self.motion_pending=0
+        was_moving=self.motion_spring is not None
+        self.motion_spring=None
+        if self.config['animations']:
+            self.motion_frame.geometry=self.motion_canvas_size()
+            self.motion_frame.content=self.motion_frame.geometry
+            self.motion_frame.visual=tuple(self.panel_size()) if self.expanded else self.capsule_size()
+        else:
+            self.motion_frame.geometry=None; self.motion_frame.content=None; self.motion_frame.visual=None
+        self.panel.set_opacity(1)
+        self.reveal.set_reveal_child(self.expanded)
+        self.motion_frame.queue_resize()
+        if self.expanded:
+            if not was_moving: self.layout_panel()
+        else:
+            self.panel.hide()
+            self.panel.set_size_request(-1,-1); self.shrink()
+            if self.config['auto_hide']: self.hide_island()
 
     def panel_size(self):
         display=Gdk.Display.get_default()
@@ -286,7 +446,16 @@ class Island(Gtk.Application):
 
     def layout_panel(self):
         width,height=self.panel_size()
-        self.layout_scale=panel_metrics(width,height)
+        if self.config['animations'] and not self.motion_tick and not self.motion_pending and not getattr(self,'motion_preparing',False):
+            self.motion_frame.geometry=self.motion_canvas_size(); self.motion_frame.content=(width,height)
+            self.motion_frame.visual=(width,height)
+            self.motion_frame.queue_resize()
+        self.layout_capsule()
+        # Retain the fitted scale for a given panel size. Reopening, notification
+        # updates and animation completion must not enlarge then shrink the font.
+        if getattr(self,'fitted_panel_size',None)!=(width,height):
+            self.layout_scale=panel_metrics(width,height)
+            self.fitted_panel_size=(width,height)
         self.apply_panel_metrics()
         # Reserve the capsule's natural height, independent of expanded sizing.
         cap_height=self.cap.get_preferred_height()[1]
@@ -300,11 +469,21 @@ class Island(Gtk.Application):
             widget.set_spacing(round(spacing*s)); widget.set_border_width(round(border*s))
             widget.set_margin_top(round(top*s)); widget.set_margin_bottom(round(bottom*s))
             widget.set_margin_start(round(start*s)); widget.set_margin_end(round(end*s))
+        for widgets in self.notification_widgets.values():
+            widgets['row'].set_border_width(max(2,round(6*s)))
+            widgets['row'].set_spacing(max(1,round(4*s)))
         side=round(168*s); self.weather_card.set_size_request(side,side)
         self.weather_icon.set_pixel_size(max(12,round(30*s)))
         self.scale.set_size_request(round(150*s),-1)
+        self.notification_scroll.set_max_content_height(-1)
+        self.notification_scroll.set_min_content_height(max(28,round(56*s)))
+        self.notification_scroll.set_max_content_height(max(56,round(126*s)))
         self.app_scroll.set_max_content_height(-1)
         self.app_scroll.set_min_content_height(round(66*s)); self.app_scroll.set_max_content_height(round(100*s))
+        self.desktop_scroll.set_min_content_height(max(16,round(36*s)))
+        for child in self.desktop_icons.get_children():
+            image=child.get_image()
+            if image: image.set_pixel_size(max(14,round(24*s)))
         self.apps.set_column_spacing(round(6*s)); self.apps.set_row_spacing(round(6*s))
         def images(widget):
             if isinstance(widget,Gtk.Image) and widget is not self.weather_icon:
@@ -319,9 +498,12 @@ class Island(Gtk.Application):
             if isinstance(widget,Gtk.Container):
                 for child in widget.get_children(): images(child)
         images(self.panel)
+        for child in self.desktop_icons.get_children():
+            child.get_image().set_pixel_size(max(14,round(24*s)))
         self.apply_style()
 
     def fit_panel(self):
+        if getattr(self,'closing',False): return False
         if not self.expanded: return False
         width,height=self.panel_size()
         # Measure natural content without the user's size request masking it.
@@ -335,12 +517,22 @@ class Island(Gtk.Application):
             self.apply_panel_metrics(); self.fit_attempts+=1
             GLib.idle_add(self.fit_panel)
         self.panel.set_size_request(max(1,width),max(1,available))
-        self.window.resize(width,height)
+        if not self.motion_frame.geometry: self.window.resize(width,height)
         return False
 
     def shrink(self):
-        if not self.expanded and not self.reveal.get_child_revealed(): self.panel.hide()
-        self.window.resize(1,1); self.position(); return False
+        if getattr(self,'closing',False): return False
+        if self.motion_tick or self.motion_pending: return False
+        if not self.expanded and not self.reveal.get_child_revealed():
+            self.panel.hide()
+            self.layout_capsule()
+        if self.config['animations']:
+            self.motion_frame.visual=self.capsule_size() if not self.expanded else tuple(self.panel_size())
+            self.motion_frame.geometry=self.motion_canvas_size(); self.motion_frame.content=self.motion_frame.geometry
+            self.motion_frame.queue_resize()
+            self.allocated(self.window,self.window.get_allocation()); self.window.queue_draw()
+        else: self.window.resize(1,1)
+        self.position(); return False
 
     def key(self,w,e):
         if e.keyval==Gdk.KEY_Escape: self.expand(False); return True
@@ -359,7 +551,7 @@ class Island(Gtk.Application):
         self.apps.show_all()
         if self.expanded: self.layout_panel()
         if self.config['hide_fullscreen'] and self.windows.fullscreen() and not self.busy and not self.settings_window and not self.location_dialog: self.window.hide()
-        else: self.window.show()
+        elif not self.auto_hidden: self.window.show()
 
     def choose_window(self,win):
         self.windows.activate(win,Gtk.get_current_event_time()); self.expand(False)
@@ -372,6 +564,8 @@ class Island(Gtk.Application):
         if c['show_audio']: summary.append(('🔇' if a.muted else '♪')+f' {a.volume}%')
         if c['show_battery'] and self.battery.present: summary.append(self.battery.label.split(' · ')[0])
         self.summary.set_label('   ·   '.join(summary) or 'الجزيرة')
+        self.layout_capsule()
+        self.summary.set_tooltip_text(self.summary.get_label())
         self.keyboard_button.set_label('لغة لوحة المفاتيح: '+k.label+'   ↔')
         self.keyboard_button.set_sensitive(bool(k.layouts)); self.keyboard_button.set_visible(c['show_keyboard'])
         self.audio_box.set_visible(c['show_audio']); self.audio_box.set_sensitive(a.available)
@@ -472,6 +666,88 @@ class Island(Gtk.Application):
         dialog.connect('key-press-event',lambda w,e:(dialog.response(Gtk.ResponseType.CLOSE) or True) if e.keyval==Gdk.KEY_Escape else False)
         dialog.show_all(); dialog.present()
 
+    def queue_notifications(self,*_):
+        if getattr(self,'closing',False) or getattr(self,'notification_refresh_pending',False): return
+        self.notification_refresh_pending=True
+        def flush():
+            self.notification_refresh_pending=False
+            self.update_notifications()
+            return False
+        GLib.idle_add(flush)
+
+    def show_notifications(self):
+        self.expand(True)
+        self.notification_scroll.get_vadjustment().set_value(0)
+
+    def reveal_notification(self,key):
+        if key in self.revealed_notifications: self.revealed_notifications.remove(key)
+        else: self.revealed_notifications.add(key)
+        self.update_notifications()
+
+    def update_notifications(self,*_,relayout=True):
+        if getattr(self,'closing',False): return
+        service=self.notifications; store=service.store
+        enabled=self.config['notifications_enabled']
+        unread=store.unread
+        self.notification_badge.set_label(str(unread) if unread else '!')
+        self.notification_badge.set_tooltip_text(service.error or f'{unread} إشعارًا لم تراجعه داخل الجزيرة')
+        self.notification_badge.set_visible(enabled and bool(unread or service.error))
+        self.notification_section.set_visible(enabled)
+        has_rows=enabled and bool(store.items)
+        self.panel.set_child_packing(self.app_scroll,not has_rows,not has_rows,0,Gtk.PackType.START)
+        self.panel.set_child_packing(self.notification_section,has_rows,has_rows,0,Gtk.PackType.START)
+        self.notification_heading.set_text(f'الإشعارات · {unread} جديد')
+        self.notifications_read_all.set_sensitive(bool(unread))
+        self.notifications_clear_all.set_sensitive(bool(store.items))
+        status=service.error or ('' if service.available else 'جارٍ الاتصال بخدمة الإشعارات…')
+        if not store.items and service.available: status='لا توجد إشعارات منذ تشغيل الجزيرة.'
+        self.notification_status.set_text(status); self.notification_status.set_visible(bool(status))
+        value=self.notification_scroll.get_vadjustment().get_value()
+        versions=getattr(self,'notification_versions',{})
+        self.revealed_notifications.intersection_update(key for key,item in store.items.items() if versions.get(key)==item.revision)
+        self.notification_versions={key:item.revision for key,item in store.items.items()}
+        for child in self.notification_rows.get_children(): self.notification_rows.remove(child)
+        self.notification_widgets={}
+        if not self.expanded:
+            self.notification_scroll.hide()
+            if self.window: GLib.idle_add(self.shrink)
+            return
+        scale=getattr(self,'layout_scale',1.0)
+        for item in store.items.values():
+            row=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=max(2,round(4*scale)))
+            row.set_border_width(max(2,round(6*scale)))
+            if item.unread: row.get_style_context().add_class('notification-unread')
+            meta=Gtk.Box(spacing=5); row.pack_start(meta,False,False,0)
+            image=Gtk.Image.new_from_icon_name(item.icon,Gtk.IconSize.MENU); image.set_pixel_size(max(10,round(16*scale)))
+            meta.pack_start(image,False,False,0)
+            app_label=label(('● ' if item.unread else '')+item.app+' · '+item.received.strftime('%H:%M'))
+            app_label.set_width_chars(1); app_label.set_tooltip_text(item.app)
+            meta.pack_start(app_label,True,True,0)
+            erase=button(icon='edit-delete-symbolic',callback=lambda key=item.key:self.notifications.remove(key))
+            erase.set_tooltip_text('إزالة من قائمة الجزيرة فقط'); meta.pack_end(erase,False,False,0)
+            hidden=self.config['notification_private'] and item.key not in self.revealed_notifications
+            title=label('محتوى الإشعار مخفي' if hidden else (item.title or 'إشعار'))
+            title.set_width_chars(1)
+            row.pack_start(title,False,False,0)
+            body=label('' if hidden else item.body)
+            body.set_width_chars(1); body.set_max_width_chars(48)
+            body.set_line_wrap(True); body.set_ellipsize(Pango.EllipsizeMode.NONE)
+            row.pack_start(body,False,False,0); body.set_visible(not hidden and bool(item.body))
+            actions=Gtk.Box(spacing=5); row.pack_start(actions,False,False,0)
+            reveal=None
+            if self.config['notification_private']:
+                reveal=button('إظهار' if hidden else 'إخفاء',callback=lambda key=item.key:self.reveal_notification(key))
+                actions.pack_start(reveal,False,False,0)
+            read=button('مقروء' if item.unread else 'تمت المراجعة',callback=lambda key=item.key:self.notifications.mark_read(key))
+            read.set_sensitive(item.unread); actions.pack_start(read,False,False,0)
+            self.notification_rows.pack_start(row,False,False,0)
+            row.show_all(); body.set_visible(not hidden and bool(item.body))
+            self.notification_widgets[item.key]=dict(row=row,title=title,body=body,reveal=reveal,read=read,erase=erase)
+        self.notification_scroll.set_visible(bool(store.items))
+        self.notification_scroll.get_vadjustment().set_value(value)
+        if relayout and hasattr(self,'layout_bases') and self.expanded: self.layout_panel()
+        if self.window: GLib.idle_add(self.shrink)
+
     def volume_changed(self,scale):
         if not self.audio_sync:
             if getattr(self,'volume_timer',0): GLib.source_remove(self.volume_timer)
@@ -488,6 +764,102 @@ class Island(Gtk.Application):
         pop.connect('closed',closed)
         pop.connect('key-press-event',lambda w,e:(pop.popdown() or True) if e.keyval==Gdk.KEY_Escape else False)
         return pop,box
+
+    def configure_autohide(self):
+        if self.autohide_timer:
+            GLib.source_remove(self.autohide_timer); self.autohide_timer=0
+        if self.config['auto_hide']:
+            self.autohide_timer=GLib.timeout_add(150,self.autohide_tick)
+            self.schedule_close()
+        else:
+            self.auto_hidden=False
+            self.window_changed()
+
+    def hide_island(self):
+        if getattr(self,'closing',False) or not self.config['auto_hide'] or self.expanded or self.motion_tick or self.motion_pending: return False
+        if self.busy or self.settings_window or self.location_dialog or self.popovers: return False
+        _,x,y=Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
+        wx,wy,width,height=self.visible_bounds()
+        if wx<=x<wx+width and wy<=y<wy+height: return False
+        self.hide_zone=(wx,wy,width,height)
+        self.auto_hidden=True; self.window.hide()
+        return False
+
+    def autohide_tick(self):
+        if self.auto_hidden:
+            if self.config['hide_fullscreen'] and self.windows.fullscreen(): return True
+            _,x,y=Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
+            wx,wy,width,height=self.hide_zone
+            # Reachable from the top edge even when the configured top margin is nonzero.
+            rect=self.window.get_display().get_monitor_at_point(wx,wy).get_geometry()
+            if wx-12<=x<wx+width+12 and rect.y<=y<wy+height+12:
+                self.auto_hidden=False; self.window.show(); self.position(); self.enter()
+        return True
+
+    def setup_desktop(self):
+        path=GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)
+        self.desktop_folder=Gio.File.new_for_path(path) if path else None
+        self.refresh_desktop()
+        if self.desktop_folder:
+            try:
+                self.desktop_monitor=self.desktop_folder.monitor_directory(Gio.FileMonitorFlags.NONE,None)
+                self.desktop_monitor.connect('changed',self.queue_desktop_refresh)
+            except GLib.Error: pass
+
+    def queue_desktop_refresh(self,*_):
+        if not getattr(self,'desktop_refresh_timer',0):
+            self.desktop_refresh_timer=GLib.timeout_add(150,self.refresh_desktop)
+
+    def refresh_desktop(self,*_):
+        self.desktop_refresh_timer=0
+        if getattr(self,'closing',False): return False
+        for child in self.desktop_icons.get_children(): self.desktop_icons.remove(child)
+        if self.desktop_folder:
+            try:
+                entries=[]
+                iterator=self.desktop_folder.enumerate_children('standard::name,standard::display-name,standard::icon,standard::is-hidden',Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,None)
+                try:
+                    for info in iterator:
+                        if not info.get_is_hidden(): entries.append(info)
+                finally: iterator.close(None)
+                for info in sorted(entries,key=lambda i:i.get_display_name().casefold()):
+                    item=self.desktop_folder.get_child(info.get_name())
+                    b=button(callback=lambda f=item:self.open_desktop_item(f))
+                    icon=info.get_icon()
+                    display_name=info.get_display_name()
+                    if info.get_name().endswith('.desktop'):
+                        # File-manager MIME icons describe the launcher file, not its app.
+                        # Read presentation keys only; never execute a launcher to find its icon.
+                        try:
+                            launcher=GLib.KeyFile()
+                            launcher.load_from_file(item.get_path(),GLib.KeyFileFlags.NONE)
+                            keys=launcher.get_keys('Desktop Entry')[0]
+                            if 'Icon' in keys:
+                                name=launcher.get_string('Desktop Entry','Icon').strip()
+                                if name:
+                                    if os.path.isabs(name): icon=Gio.FileIcon.new(Gio.File.new_for_path(name))
+                                    else:
+                                        if name.endswith(('.png','.svg','.xpm')): name=name.rsplit('.',1)[0]
+                                        icon=Gio.ThemedIcon.new(name)
+                            if 'Name' in keys:
+                                display_name=launcher.get_locale_string('Desktop Entry','Name',None)
+                        except (GLib.Error,TypeError): pass
+                    image=Gtk.Image.new_from_gicon(icon,Gtk.IconSize.LARGE_TOOLBAR)
+                    image.set_pixel_size(max(14,round(24*getattr(self,'layout_scale',1))))
+                    b.set_image(image)
+                    b.set_tooltip_text(display_name)
+                    b.get_accessible().set_name(display_name)
+                    self.desktop_icons.pack_start(b,False,False,0)
+            except GLib.Error:
+                self.desktop_scroll.set_tooltip_text('تعذرت قراءة مجلد سطح المكتب')
+        self.desktop_icons.show_all()
+        if self.expanded: self.layout_panel()
+        return False
+
+    def open_desktop_item(self,file):
+        # Delegate file and launcher handling to the configured system handler.
+        try: Gio.AppInfo.launch_default_for_uri(file.get_uri(),None)
+        except GLib.Error: self.status.set_text('تعذر فتح العنصر بالتطبيق الافتراضي')
 
     def output_menu(self):
         pop,box=self.popover(self.outputs)
@@ -549,7 +921,7 @@ class Island(Gtk.Application):
         scroll=Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
         dialog.get_content_area().pack_start(scroll,True,True,0)
         grid=Gtk.Grid(column_spacing=16,row_spacing=9,margin=18); scroll.add(grid); fields={}
-        names={'monitor':'رقم الشاشة (بدءًا من 0)','top':'المسافة من الأعلى','offset':'الإزاحة الأفقية','width':'عرض اللوحة المفتوحة (بكسل)','height':'ارتفاع اللوحة المفتوحة (بكسل)','opacity':'الشفافية','color':'لون الخلفية','open_delay':'مهلة الفتح (مللي ثانية)','close_delay':'مهلة الإغلاق (مللي ثانية)','animations':'الحركة','hide_fullscreen':'إخفاء أثناء ملء الشاشة','all_workspaces':'نوافذ جميع مساحات العمل','show_keyboard':'إظهار اللغة','show_audio':'إظهار الصوت','show_network':'إظهار الشبكة','show_bluetooth':'إظهار Bluetooth','show_battery':'إظهار البطارية'}
+        names={'monitor':'رقم الشاشة (بدءًا من 0)','top':'المسافة من الأعلى','offset':'الإزاحة الأفقية','width':'عرض اللوحة المفتوحة (بكسل)','height':'ارتفاع اللوحة المفتوحة (بكسل)','opacity':'الشفافية','color':'لون الخلفية','open_delay':'مهلة الفتح (مللي ثانية)','close_delay':'مهلة الإغلاق (مللي ثانية)','animations':'الحركة','auto_hide':'إخفاء الجزيرة تلقائيًا وإظهارها عند اقتراب المؤشر','hide_fullscreen':'إخفاء أثناء ملء الشاشة','all_workspaces':'نوافذ جميع مساحات العمل','show_keyboard':'إظهار اللغة','show_audio':'إظهار الصوت','show_network':'إظهار الشبكة','show_bluetooth':'إظهار Bluetooth','show_battery':'إظهار البطارية','notifications_enabled':'استقبال الإشعارات في الجزيرة','notification_private':'إخفاء عنوان ونص الإشعارات'}
         limits={'monitor':(0,max(0,Gdk.Display.get_default().get_n_monitors()-1),1),'top':(0,400,1),'offset':(-4000,4000,1),'width':(320,1600,10),'height':(340,1400,10),'opacity':(0.3,1,0.01),'open_delay':(0,3000,10),'close_delay':(100,5000,10)}
         hint=label('العرض والارتفاع يخصّان اللوحة المفتوحة فقط، وتُصغّر المحتويات معهما. تُقيَّد الأبعاد بمساحة الشاشة. المعاينة مباشرة؛ إلغاء يعيد المقاس السابق.')
         hint.set_line_wrap(True); hint.set_max_width_chars(45)
@@ -581,17 +953,24 @@ class Island(Gtk.Application):
                     self.config.data[key]=value
                 try: self.config.save(); self.status.set_text('تم حفظ الإعدادات')
                 except OSError: self.status.set_text('تعذر حفظ الإعدادات')
+                self.revealed_notifications.clear()
+                self.notifications.set_enabled(self.config['notifications_enabled'])
+                self.update_notifications()
                 self.apply_style(); self.update(); self.window_changed(); self.expand(self.expanded)
             if result!=Gtk.ResponseType.OK:
                 self.config.data['width'],self.config.data['height']=original_size
                 self.layout_panel()
-            self.settings_window=None; d.destroy(); self.schedule_close()
+            self.settings_window=None; d.destroy(); self.configure_autohide(); self.schedule_close()
         dialog.connect('response',response); dialog.show_all(); dialog.present()
 
     def shutdown_app(self,*_):
-        for name in ('clock_timer','weather_timer'):
+        self.closing=True
+        if self.motion_tick: self.window.remove_tick_callback(self.motion_tick); self.motion_tick=0
+        for name in ('clock_timer','weather_timer','autohide_timer','desktop_refresh_timer','motion_pending'):
             timer=getattr(self,name,0)
             if timer: GLib.source_remove(timer); setattr(self,name,0)
+        if self.desktop_monitor: self.desktop_monitor.cancel()
+        if hasattr(self,'notifications'): self.notifications.close()
         if hasattr(self,'audio'): self.audio.close()
         if hasattr(self,'windows'):
             for child in self.apps.get_children(): self.apps.remove(child)

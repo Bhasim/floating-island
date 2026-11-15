@@ -8,8 +8,10 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from island.app import Island
 from gi.repository import Gtk,Gdk
 
-app=Island(); app.config.data['weather_location']=''; app.config.data['opacity']=1.0; app.config.data['animations']=False
-app.register(None); app.activate()
+app=Island(); app.config.data['weather_location']=''; app.config.data['notifications_enabled']=False; app.config.data['opacity']=1.0; app.config.data['animations']=False
+app.config.data['auto_hide']=False; app.register(None); app.activate()
+app.desktop_folder=None; app.refresh_desktop()
+if app.desktop_monitor: app.desktop_monitor.cancel()
 def spin(seconds=.5):
     end=time.monotonic()+seconds
     while time.monotonic()<end:

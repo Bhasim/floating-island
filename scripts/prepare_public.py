@@ -32,7 +32,8 @@ for path in files:
     target.parent.mkdir(parents=True,exist_ok=True)
     shutil.copy2(path,target)
 (destination/'MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')
-archive=root/'dist/floating-island-0.4.0.zip'
+version=re.search(r"__version__ = ['\"]([^'\"]+)['\"]",(root/'island/__init__.py').read_text()).group(1)
+archive=root/'dist'/f'floating-island-{version}.zip'
 archive.parent.mkdir(exist_ok=True)
 with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
     for path in sorted(destination.rglob('*')):

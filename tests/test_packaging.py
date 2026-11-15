@@ -17,6 +17,9 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse((home/'config/autostart/floating-island.desktop').exists())
                 with patch('sys.argv',['autostart.py','enable']): runpy.run_path(str(ROOT/'scripts/autostart.py'))
                 self.assertTrue((home/'config/autostart/floating-island.desktop').exists())
+                previous=(home/'config/autostart/floating-island.desktop').read_bytes()
+                runpy.run_path(str(ROOT/'scripts/install.py'),run_name='__main__')
+                self.assertEqual((home/'config/autostart/floating-island.desktop').read_bytes(),previous)
                 with patch('sys.argv',['autostart.py','disable']): runpy.run_path(str(ROOT/'scripts/autostart.py'))
                 with patch('subprocess.run'):
                     runpy.run_path(str(ROOT/'scripts/uninstall.py'))
