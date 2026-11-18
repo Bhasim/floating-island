@@ -220,13 +220,13 @@ class Island(Gtk.Application):
         s=getattr(self,'layout_scale',1.0)
         c=self.config['color']; r,g,b=[int(c[i:i+2],16) for i in (1,3,5)]
         stylesheet=f'''
-        #island {{ background-color: rgba({r},{g},{b},{self.config['opacity']}); color: #edf2ff; font-size: 17px; border-radius: 20px; border: 1px solid #394052; }}
+        #island {{ background-color: rgba({r},{g},{b},{self.config['opacity']}); color: #edf2ff; font-family: Inter, sans-serif; font-size: 19px; border-radius: 20px; border: 1px solid #000000; }}
         #island button {{ color: #edf2ff; border-radius: 12px; padding: 7px; background: transparent; border: none; box-shadow: none; }}
-        #island #island-capsule {{ font-size: 17px; }}
+        #island #island-capsule {{ font-size: 19px; }}
         #island .notification-badge {{ min-width: 0; min-height: 0; padding: 3px; }}
         #island button:hover {{ background: #333e54; }}
-        #island .clock {{ font-size: 31px; font-weight: bold; }}
-        #island .temperature {{ font-size: 22px; font-weight: bold; }}
+        #island .clock {{ font-size: 34px; font-weight: bold; }}
+        #island .temperature {{ font-size: 24px; font-weight: bold; }}
         #island .weather-card {{ border-radius: 16px; background: rgba(120,150,200,0.09); border: 1px solid #414e64; }}
         #island .weather-card > border {{ border: none; }}
         #island .bluetooth-on {{ background: #244b75; color: #b9ddff; }}
@@ -235,12 +235,12 @@ class Island(Gtk.Application):
         #island label {{ color: #edf2ff; }}
         #island scale highlight {{ background: #8cbcff; }}
         #island separator {{ background: #394052; }}
-        #island #expanded-panel {{ font-size: {max(7,17*s):.2f}px; }}
+        #island #expanded-panel {{ font-size: {max(8,19*s):.2f}px; }}
         #island #expanded-panel button {{ padding: {max(1,7*s):.2f}px; min-height: 0; min-width: 0; border-radius: {12*s:.2f}px; }}
         #island #expanded-panel .notification-unread {{ border-right: 2px solid #8cbcff; background: rgba(120,150,200,0.08); }}
-        #island #expanded-panel .registration {{ color: #a7b3c9; font-size: {max(7,12*s):.2f}px; }}
-        #island #expanded-panel .clock {{ font-size: {37*s:.2f}px; }}
-        #island #expanded-panel .temperature {{ font-size: {26*s:.2f}px; }}
+        #island #expanded-panel .registration {{ color: #a7b3c9; font-size: {max(8,14*s):.2f}px; }}
+        #island #expanded-panel .clock {{ font-size: {40*s:.2f}px; }}
+        #island #expanded-panel .temperature {{ font-size: {28*s:.2f}px; }}
         #island #expanded-panel scale {{ padding: {5*s:.2f}px; min-height: 0; }}
         #island #expanded-panel scale trough {{ min-height: {max(2,4*s):.2f}px; }}
         #island #expanded-panel scale slider {{ min-width: {max(7,16*s):.2f}px; min-height: {max(7,16*s):.2f}px; margin: 0; }}
@@ -277,7 +277,11 @@ class Island(Gtk.Application):
         if getattr(self,'last_shape',None)==(width,height,offset):
             self.position(); return
         self.last_shape=(width,height,offset)
-        region=cairo.Region(); radius=min(20,height//2)
+        region=cairo.Region()
+        # Collapsed: a full capsule. Expanded: soft rounded corners on all four
+        # sides, sized from the panel width so the top corners stay seamlessly
+        # attached to the capsule. Width/height and opacity are untouched.
+        radius=height//2 if height<=80 else max(20,min(width//10,height//4))
         if height>2*radius: region.union(cairo.RectangleInt(offset,radius,width,height-2*radius))
         for y in list(range(radius))+list(range(height-radius,height)):
             dy=max(0,radius-y-0.5,y+0.5-(height-radius))
