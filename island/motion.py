@@ -5,6 +5,29 @@ gi.require_version('Gtk','3.0')
 from gi.repository import Gtk, Gdk
 
 
+def corner_radius(width, height):
+    return height//2 if height<=80 else max(20,min(width//10,height//4))
+
+
+def row_inset(width, height, y):
+    """Pixels the island's rounded outline is indented from its side on row y."""
+    radius=corner_radius(width,height)
+    dy=max(0,radius-y-0.5,y+0.5-(height-radius))
+    return math.ceil(radius-math.sqrt(max(0,radius*radius-dy*dy))) if dy else 0
+
+
+def island_region(width, height, offset=0):
+    """The island's pixel-exact outline, shared by its own shape and the droplet's clip."""
+    import cairo
+    region=cairo.Region()
+    radius=corner_radius(width,height)
+    if height>2*radius: region.union(cairo.RectangleInt(offset,radius,width,height-2*radius))
+    for y in list(range(radius))+list(range(height-radius,height)):
+        inset=row_inset(width,height,y)
+        region.union(cairo.RectangleInt(offset+inset,y,max(1,width-2*inset),1))
+    return region
+
+
 class Spring:
     def __init__(self, width, height):
         self.value=[float(width),float(height)]

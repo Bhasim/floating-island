@@ -307,3 +307,42 @@ class Battery(Service):
         seconds=self.prop('TimeToFull' if state==1 else 'TimeToEmpty',0)
         if 60<=seconds<=7*86400: text+=f' · {seconds//3600}:{seconds%3600//60:02d}'
         return text
+
+
+class CpuTemperature:
+    """Reads the processor package temperature from the kernel's hwmon/thermal files."""
+    NAMES=('coretemp','k10temp','zenpower','cpu_thermal','acpitz')
+    LABELS=('Package id 0','Tctl','Tdie')
+
+    def __init__(self):
+        self.path=self.find()
+
+    @classmethod
+    def find(cls):
+        from pathlib import Path
+        found=[]
+        for hw in sorted(Path('/sys/class/hwmon').glob('hwmon*')):
+            try: name=(hw/'name').read_text().strip()
+            except OSError: continue
+            if name not in cls.NAMES: continue
+            inputs=sorted(hw.glob('temp*_input'))
+            for path in inputs:
+                try: label=Path(str(path).replace('_input','_label')).read_text().strip()
+                except OSError: label=''
+                if label in cls.LABELS: return path
+            if inputs: found.append((cls.NAMES.index(name),inputs[0]))
+        if found: return min(found)[1]
+        for zone in sorted(Path('/sys/class/thermal').glob('thermal_zone*')):
+            try:
+                if (zone/'type').read_text().strip() in ('x86_pkg_temp','cpu-thermal','soc_thermal'): return zone/'temp'
+            except OSError: pass
+        return None
+
+    @property
+    def present(self): return self.path is not None
+
+    def read(self):
+        """Degrees Celsius, or None when the sensor cannot be read."""
+        if not self.path: return None
+        try: return round(int(self.path.read_text().strip())/1000)
+        except (OSError,ValueError): return None

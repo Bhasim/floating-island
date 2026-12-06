@@ -12,11 +12,12 @@ gi.require_version('Gdk','3.0')
 from gi.repository import Gtk, Gdk, Gio, GLib, Pango
 from .notifications import Notifications
 from .layout import panel_metrics
-from .motion import MorphFrame, Spring
+from .motion import MorphFrame, Spring, island_region
+from .droplet import Droplet
 from .hotkey import Hotkey
 from .weather import Weather
 from .config import Config
-from .services import Windows, Keyboard, Audio, Network, Bluez, Battery, background
+from .services import Windows, Keyboard, Audio, Network, Bluez, Battery, CpuTemperature, background
 
 
 def button(label=None, icon=None, callback=None):
@@ -56,6 +57,7 @@ class Island(Gtk.Application):
         if self.window: return
         self.windows=Windows(); self.keyboard=Keyboard(); self.audio=Audio()
         self.network=Network(); self.bluez=Bluez(); self.battery=Battery()
+        self.cpu_temperature=CpuTemperature(); self.temperature_timer=0; self.last_temperature=None
         self.notifications=Notifications(enabled=False); self.revealed_notifications=set()
         self.weather=Weather(self.config); self.clock_timer=0; self.weather_timer=0; self.location_dialog=None
         self.auto_hidden=False; self.autohide_timer=0; self.desktop_monitor=None; self.hotkey=None
@@ -76,16 +78,27 @@ class Island(Gtk.Application):
         w.connect('leave-notify-event',self.leave)
         w.connect('key-press-event',self.key)
         w.connect('size-allocate',self.allocated)
+        self.droplet=Droplet(self); w.connect('unmap',self.droplet.hide)
         self.outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=0)
         self.motion_frame=MorphFrame(); self.motion_frame.add(self.outer); w.add(self.motion_frame)
         self.motion_tick=0; self.motion_pending=0; self.motion_spring=None
         self.cap=Gtk.Box(spacing=10); self.cap.set_name('island-capsule'); self.cap.set_halign(Gtk.Align.CENTER)
         self.outer.pack_start(self.cap,False,False,0)
-        self.dot=button(icon='view-grid-symbolic',callback=lambda:self.expand(not self.expanded)); self.dot.set_tooltip_text('فتح الجزيرة / إغلاقها')
+        self.dot=button(icon='view-grid-symbolic',callback=lambda:self.expand(not self.expanded));
         self.cap.pack_start(self.dot,False,False,2)
-        self.summary=button('…',callback=lambda:self.expand(not self.expanded))
-        self.summary.get_child().set_ellipsize(Pango.EllipsizeMode.END)
-        self.summary.get_child().set_width_chars(1)
+        # Status strip: each value has an icon that says what it is and a colour for its state.
+        self.summary=button(callback=lambda:self.expand(not self.expanded))
+        strip=Gtk.Box(spacing=16); self.summary.add(strip)
+        def status_item():
+            box=Gtk.Box(spacing=5); image=Gtk.Image(); image.set_pixel_size(18)
+            text=Gtk.Label(); box.pack_start(image,False,False,0); box.pack_start(text,False,False,0)
+            strip.pack_start(box,False,False,0); return box,image,text
+        self.keyboard_item=status_item(); self.network_item=status_item()
+        self.audio_item=status_item(); self.battery_item=status_item(); self.temperature_item=status_item()
+        # A fixed width keeps the capsule from resizing every time the reading changes.
+        self.temperature_item[2].set_width_chars(4); self.temperature_item[2].set_xalign(0)
+        self.summary_label=self.keyboard_item[2]
+        self.summary_label.set_ellipsize(Pango.EllipsizeMode.END); self.summary_label.set_width_chars(1)
         self.cap.pack_start(self.summary,False,False,0)
         self.notification_badge=button('0',icon='preferences-system-notifications-symbolic',callback=self.show_notifications)
         self.notification_badge.set_always_show_image(True)
@@ -196,6 +209,8 @@ class Island(Gtk.Application):
                 for child in widget.get_children(): remember(child)
         remember(self.panel)
         self.css=Gtk.CssProvider(); Gtk.StyleContext.add_provider_for_screen(w.get_screen(),self.css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.last_temperature=self.cpu_temperature.read()
+        if self.cpu_temperature.present: self.temperature_timer=GLib.timeout_add_seconds(3,self.temperature_tick)
         self.apply_style(); w.show_all(); self.update(); self.update_weather(); self.update_clock(); self.window_changed(); self.position()
         self.notifications.set_enabled(self.config['notifications_enabled']); self.update_notifications()
         self.configure_autohide()
@@ -220,7 +235,7 @@ class Island(Gtk.Application):
         s=getattr(self,'layout_scale',1.0)
         c=self.config['color']; r,g,b=[int(c[i:i+2],16) for i in (1,3,5)]
         stylesheet=f'''
-        #island {{ background-color: rgba({r},{g},{b},{self.config['opacity']}); color: #edf2ff; font-family: Inter, sans-serif; font-size: 19px; border-radius: 20px; border: 1px solid #000000; }}
+        #island {{ background-color: rgba({r},{g},{b},{self.config['opacity']}); color: #edf2ff; font-family: Inter, "Noto Sans Arabic UI", sans-serif; font-size: 19px; font-weight: 500; border-radius: 20px; border: 1px solid #000000; }}
         #island button {{ color: #edf2ff; border-radius: 12px; padding: 7px; background: transparent; border: none; box-shadow: none; }}
         #island #island-capsule {{ font-size: 19px; }}
         #island .notification-badge {{ min-width: 0; min-height: 0; padding: 3px; }}
@@ -232,7 +247,10 @@ class Island(Gtk.Application):
         #island .bluetooth-on {{ background: #244b75; color: #b9ddff; }}
         #island .bluetooth-off {{ background: #30333b; color: #c3c7d0; }}
         #island .active {{ background: #334d76; border-bottom: 2px solid #8cbcff; }}
-        #island label {{ color: #edf2ff; }}
+        #island label {{ color: #edf2ff; font-weight: 500; }}
+        #island label.status-ok, #island image.status-ok {{ color: #5dcaa5; }}
+        #island label.status-warn, #island image.status-warn {{ color: #efb04a; }}
+        #island label.status-bad, #island image.status-bad {{ color: #f07878; }}
         #island scale highlight {{ background: #8cbcff; }}
         #island separator {{ background: #394052; }}
         #island #expanded-panel {{ font-size: {max(8,19*s):.2f}px; }}
@@ -275,22 +293,19 @@ class Island(Gtk.Application):
         width,height=self.motion_frame.visual or (allocation.width,allocation.height)
         offset=(allocation.width-width)//2
         if getattr(self,'last_shape',None)==(width,height,offset):
-            self.position(); return
+            self.position(); self.follow_droplet(); return
         self.last_shape=(width,height,offset)
-        region=cairo.Region()
         # Collapsed: a full capsule. Expanded: soft rounded corners on all four
         # sides, sized from the panel width so the top corners stay seamlessly
         # attached to the capsule. Width/height and opacity are untouched.
-        radius=height//2 if height<=80 else max(20,min(width//10,height//4))
-        if height>2*radius: region.union(cairo.RectangleInt(offset,radius,width,height-2*radius))
-        for y in list(range(radius))+list(range(height-radius,height)):
-            dy=max(0,radius-y-0.5,y+0.5-(height-radius))
-            inset=math.ceil(radius-math.sqrt(max(0,radius*radius-dy*dy))) if dy else 0
-            region.union(cairo.RectangleInt(offset+inset,y,max(1,width-2*inset),1))
+        region=island_region(width,height,offset)
         if w.get_window():
             w.get_window().input_shape_combine_region(region,0,0)
             w.get_window().shape_combine_region(region,0,0)
-        self.position()
+        self.position(); self.follow_droplet()
+
+    def follow_droplet(self):
+        if getattr(self,'droplet',None): self.droplet.follow()
 
     def enter(self,*_):
         if self.close_timer: GLib.source_remove(self.close_timer); self.close_timer=0
@@ -318,7 +333,7 @@ class Island(Gtk.Application):
         pointer=Gdk.Display.get_default().get_default_seat().get_pointer()
         _,x,y=pointer.get_position(); wx,wy,width,height=self.visible_bounds()
         if not self.expanded and self.edge_contains(x,y,(wx,wy,width,height)): return False
-        if not (wx<=x<wx+width and wy<=y<wy+height):
+        if not (wx<=x<wx+width and wy<=y<wy+height) and not self.droplet.contains(x,y):
             self.expand(False)
             if self.config['auto_hide']: GLib.timeout_add(200,self.hide_island)
         return False
@@ -334,6 +349,7 @@ class Island(Gtk.Application):
         start=self.motion_frame.visual or tuple(self.window.get_size())
         animate=self.config['animations'] and (previous!=expanded or self.motion_tick)
         if animate:
+            self.layout_capsule()  # fit the status strip to the current width before sizing the canvas
             self.motion_frame.visual=start
             self.motion_frame.geometry=self.motion_canvas_size()
             self.motion_frame.content=tuple(self.panel_size())
@@ -358,6 +374,8 @@ class Island(Gtk.Application):
                 timer=getattr(self,name,0)
                 if timer: GLib.source_remove(timer); setattr(self,name,0)
         self.motion_preparing=False
+        if expanded: self.droplet.open()
+        else: self.droplet.close()
         self.reveal.set_reveal_child(expanded or animate)
         if animate:
             if self.motion_pending: GLib.source_remove(self.motion_pending)
@@ -379,14 +397,36 @@ class Island(Gtk.Application):
         # The capsule keeps the same font, spacing and text constraint in both states.
         self.cap.set_size_request(-1,-1)
         self.cap.set_spacing(10)
-        self.summary.get_child().set_ellipsize(Pango.EllipsizeMode.END)
-        self.summary.get_child().set_width_chars(1)
-        self.summary.get_child().set_max_width_chars(-1)
+        self.summary_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.summary_label.set_width_chars(1)
+        self.summary_label.set_max_width_chars(-1)
         visible=[w for w in self.cap.get_children() if w.get_visible()]
         other=sum(w.get_preferred_width()[1] for w in visible if w is not self.summary)+10*max(0,len(visible)-1)
         letter=max(1,self.summary.create_pango_layout('M').get_pixel_size()[0])
         width=self.panel_size()[0]
-        self.summary.get_child().set_max_width_chars(max(1,(width-other-4)//letter))
+        available=width-other-4
+        self.fit_status_strip(available)
+        label=self.summary_label.get_preferred_width()[1] if self.summary_label.get_visible() else 0
+        rest=self.summary.get_preferred_width()[1]-label
+        self.summary_label.set_max_width_chars(max(1,(available-rest)//letter))
+        # The strip may have just been narrowed; keep the remembered capsule size current.
+        self.capsule_dimensions=(self.cap.get_preferred_width()[1]+2,self.cap.get_preferred_height()[1]+2)
+
+    def fit_status_strip(self,available):
+        # On a narrow island, tighten the spacing first, then drop numbers
+        # (the coloured icons and their tooltips still tell the state).
+        strip=self.summary.get_child()
+        values=[self.audio_item,self.temperature_item,self.battery_item]
+        for box,image,text in values:
+            shown=box.get_visible() and bool(text.get_text())
+            text.set_visible(shown); text.set_no_show_all(not shown)
+        for spacing in (16,10,6):
+            strip.set_spacing(spacing)
+            if self.summary.get_preferred_width()[1]<=available: return
+        for box,image,text in values:
+            if text.get_visible():
+                text.set_visible(False)
+                if self.summary.get_preferred_width()[1]<=available: return
 
     def capsule_size(self):
         self.layout_capsule()
@@ -568,14 +608,8 @@ class Island(Gtk.Application):
 
     def update(self,*_):
         c=self.config; k=self.keyboard; a=self.audio; n=self.network; bt=self.bluez
-        summary=[]
-        if c['show_keyboard']: summary.append(k.label)
-        if c['show_network']: summary.append('●' if n.client and n.client.get_state()==70 else '○')
-        if c['show_audio']: summary.append(('🔇' if a.muted else '♪')+f' {a.volume}%')
-        if c['show_battery'] and self.battery.present: summary.append(self.battery.label.split(' · ')[0])
-        self.summary.set_label('   ·   '.join(summary) or 'الجزيرة')
+        self.update_status_strip()
         self.layout_capsule()
-        self.summary.set_tooltip_text(self.summary.get_label())
         self.keyboard_button.set_label('لغة لوحة المفاتيح: '+k.label+'   ↔')
         self.keyboard_button.set_sensitive(bool(k.layouts)); self.keyboard_button.set_visible(c['show_keyboard'])
         self.audio_box.set_visible(c['show_audio']); self.audio_box.set_sensitive(a.available)
@@ -594,6 +628,64 @@ class Island(Gtk.Application):
         self.batlabel.set_text('البطارية: '+self.battery.label)
         self.batlabel.set_visible(c['show_battery'] and self.battery.present)
         self.shrink()
+
+    def set_status(self,item,visible,icon,text,state,tip):
+        box,image,label=item
+        box.set_visible(visible); box.set_no_show_all(not visible)
+        if not visible: return
+        image.set_from_icon_name(icon,Gtk.IconSize.BUTTON); image.set_pixel_size(18)
+        label.set_text(text); label.set_visible(bool(text)); label.set_no_show_all(not text)
+        for widget in (image,label):
+            style=widget.get_style_context()
+            for cls in ('status-ok','status-warn','status-bad'): style.remove_class(cls)
+            if state: style.add_class('status-'+state)
+        box.set_tooltip_text(tip)
+
+    def update_status_strip(self):
+        c=self.config; k=self.keyboard; a=self.audio; n=self.network; b=self.battery
+        self.set_status(self.keyboard_item,c['show_keyboard'],'input-keyboard-symbolic',k.label,None,'لغة لوحة المفاتيح: '+k.label)
+        # Network: green connected, amber connecting or no internet, red disconnected.
+        state=n.client.get_state() if n.client else 0
+        ap=n.wifi.get_active_access_point() if n.wifi else None
+        if state==70: tone,tip='ok','الشبكة: متصل بالإنترنت'
+        elif state in (40,50,60): tone,tip='warn','الشبكة: جارٍ الاتصال' if state==40 else 'الشبكة: متصل دون إنترنت'
+        else: tone,tip='bad','الشبكة: غير متصل'
+        if tone=='bad': icon='network-offline-symbolic'
+        elif ap:
+            strength=ap.get_strength()
+            icon='network-wireless-signal-'+('excellent' if strength>=75 else 'good' if strength>=50 else 'ok' if strength>=25 else 'weak')+'-symbolic'
+            tip+=f' · Wi‑Fi {strength}%'
+        else: icon='network-wired-symbolic'
+        self.set_status(self.network_item,c['show_network'],icon,'',tone,tip)
+        # Sound: the speaker icon shows the level; red when muted.
+        level='muted' if a.muted or a.volume==0 else 'low' if a.volume<34 else 'medium' if a.volume<67 else 'high'
+        self.set_status(self.audio_item,c['show_audio'],f'audio-volume-{level}-symbolic',f'{a.volume}%','bad' if a.muted else None,
+                        'مستوى الصوت: '+('مكتوم' if a.muted else f'{a.volume}%'))
+        # Battery: green from 50% or while charging, amber 20–49%, red below 20%.
+        present=b.present
+        if present:
+            percent=round(b.prop('Percentage',0)); state=b.prop('State',0)
+            charging=state==1; full=state==4
+            tone='ok' if charging or full or percent>=50 else 'warn' if percent>=20 else 'bad'
+            step=min(100,max(0,round(percent/10)*10))
+            icon='battery-level-100-charged-symbolic' if full else f'battery-level-{step}'+('-charging' if charging else '')+'-symbolic'
+            tip='البطارية: '+b.label+(' (يشحن)' if charging else '')
+            self.set_status(self.battery_item,c['show_battery'],icon,f'{percent}%',tone,tip)
+        else: self.set_status(self.battery_item,False,'','',None,'')
+        # Processor: green below 60 °C, amber 60–79 °C, red from 80 °C.
+        degrees=self.last_temperature
+        visible=c['show_temperature'] and degrees is not None
+        tone=None if degrees is None else 'ok' if degrees<60 else 'warn' if degrees<80 else 'bad'
+        feel={'ok':'بارد','warn':'دافئ','bad':'ساخن'}.get(tone,'')
+        self.set_status(self.temperature_item,visible,'xsi-cpu-symbolic',f'{degrees}°' if visible else '',tone,
+                        f'حرارة المعالج: {degrees} °C ({feel})' if visible else '')
+
+    def temperature_tick(self):
+        degrees=self.cpu_temperature.read() if self.config['show_temperature'] else None
+        if degrees!=self.last_temperature:
+            # update() refits the strip, so a narrow island keeps its numbers hidden.
+            self.last_temperature=degrees; self.update()
+        return True
 
     def update_clock(self):
         now=datetime.now().astimezone()
@@ -822,7 +914,7 @@ class Island(Gtk.Application):
         if self.busy or self.settings_window or self.location_dialog or self.popovers: return False
         _,x,y=Gdk.Display.get_default().get_default_seat().get_pointer().get_position()
         wx,wy,width,height=self.visible_bounds()
-        if wx<=x<wx+width and wy<=y<wy+height: return False
+        if wx<=x<wx+width and wy<=y<wy+height or self.droplet.contains(x,y): return False
         self.hide_zone=self.activation_bounds()
         self.auto_hidden=True; self.window.hide()
         return False
@@ -972,7 +1064,7 @@ class Island(Gtk.Application):
         scroll=Gtk.ScrolledWindow(); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
         dialog.get_content_area().pack_start(scroll,True,True,0)
         grid=Gtk.Grid(column_spacing=16,row_spacing=9,margin=18); scroll.add(grid); fields={}
-        names={'monitor':'رقم الشاشة (بدءًا من 0)','top':'المسافة من الأعلى','offset':'الإزاحة الأفقية','width':'عرض اللوحة المفتوحة (بكسل)','height':'ارتفاع اللوحة المفتوحة (بكسل)','opacity':'الشفافية','color':'لون الخلفية','open_delay':'مهلة الفتح (مللي ثانية)','close_delay':'مهلة الإغلاق (مللي ثانية)','animations':'الحركة','auto_hide':'إخفاء تلقائي وإظهار الكبسولة من الحافة العليا','hover_open':'فتح اللوحة بمرور المؤشر (بدل النقر فقط)','global_shortcut':'تفعيل اختصار Ctrl+Alt+I لإظهار الجزيرة وإخفائها','hide_fullscreen':'إخفاء أثناء ملء الشاشة','all_workspaces':'نوافذ جميع مساحات العمل','show_keyboard':'إظهار اللغة','show_audio':'إظهار الصوت','show_network':'إظهار الشبكة','show_bluetooth':'إظهار Bluetooth','show_battery':'إظهار البطارية','notifications_enabled':'استقبال الإشعارات في الجزيرة','notification_private':'إخفاء عنوان ونص الإشعارات'}
+        names={'monitor':'رقم الشاشة (بدءًا من 0)','top':'المسافة من الأعلى','offset':'الإزاحة الأفقية','width':'عرض اللوحة المفتوحة (بكسل)','height':'ارتفاع اللوحة المفتوحة (بكسل)','opacity':'الشفافية','color':'لون الخلفية','open_delay':'مهلة الفتح (مللي ثانية)','close_delay':'مهلة الإغلاق (مللي ثانية)','animations':'الحركة','liquid_clock':'ساعة القطرة السائلة بجانب الجزيرة','auto_hide':'إخفاء تلقائي وإظهار الكبسولة من الحافة العليا','hover_open':'فتح اللوحة بمرور المؤشر (بدل النقر فقط)','global_shortcut':'تفعيل اختصار Ctrl+Alt+I لإظهار الجزيرة وإخفائها','hide_fullscreen':'إخفاء أثناء ملء الشاشة','all_workspaces':'نوافذ جميع مساحات العمل','show_keyboard':'إظهار اللغة','show_audio':'إظهار الصوت','show_network':'إظهار الشبكة','show_bluetooth':'إظهار Bluetooth','show_battery':'إظهار البطارية','show_temperature':'إظهار حرارة المعالج','notifications_enabled':'استقبال الإشعارات في الجزيرة','notification_private':'إخفاء عنوان ونص الإشعارات'}
         limits={'monitor':(0,max(0,Gdk.Display.get_default().get_n_monitors()-1),1),'top':(0,400,1),'offset':(-4000,4000,1),'width':(320,1600,10),'height':(340,1400,10),'opacity':(0.3,1,0.01),'open_delay':(0,3000,10),'close_delay':(100,5000,10)}
         hint=label('العرض والارتفاع يخصّان اللوحة المفتوحة فقط، وتُصغّر المحتويات معهما. تُقيَّد الأبعاد بمساحة الشاشة. المعاينة مباشرة؛ إلغاء يعيد المقاس السابق.')
         hint.set_line_wrap(True); hint.set_max_width_chars(45)
@@ -1017,10 +1109,11 @@ class Island(Gtk.Application):
     def shutdown_app(self,*_):
         self.closing=True
         if self.motion_tick: self.window.remove_tick_callback(self.motion_tick); self.motion_tick=0
-        for name in ('clock_timer','weather_timer','autohide_timer','desktop_refresh_timer','motion_pending'):
+        for name in ('clock_timer','weather_timer','autohide_timer','desktop_refresh_timer','motion_pending','temperature_timer'):
             timer=getattr(self,name,0)
             if timer: GLib.source_remove(timer); setattr(self,name,0)
         if self.hotkey: self.hotkey.close(); self.hotkey=None
+        if getattr(self,'droplet',None): self.droplet.destroy()
         if self.desktop_monitor: self.desktop_monitor.cancel()
         if hasattr(self,'notifications'): self.notifications.close()
         if hasattr(self,'audio'): self.audio.close()

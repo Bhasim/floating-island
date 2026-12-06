@@ -3,10 +3,10 @@ import os
 from pathlib import Path
 
 DEFAULTS = dict(monitor=0, top=6, offset=0, width=520, height=642, opacity=0.96,
-                color='#171b26', animations=True, open_delay=220,
+                color='#171b26', animations=True, liquid_clock=True, open_delay=220,
                 close_delay=650, hide_fullscreen=True, all_workspaces=True,
                 show_keyboard=True, show_audio=True, show_network=True,
-                show_bluetooth=True, show_battery=True, weather_location='',
+                show_bluetooth=True, show_battery=True, show_temperature=True, weather_location='',
                 notifications_enabled=True, notification_private=True, auto_hide=True, hover_open=False, global_shortcut=True)
 
 class Config:
